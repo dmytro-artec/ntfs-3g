@@ -1893,6 +1893,32 @@ no_hardlink:
 	return ret;
 }
 
+/* A record may count a WIN32+DOS name pair as one link; deleting then frees it with one name still indexed. */
+static int ntfs_fix_link_count(ntfs_inode *ni)
+{
+	ntfs_attr_search_ctx *ctx;
+	unsigned int names = 0;
+	int eo;
+
+	ctx = ntfs_attr_get_search_ctx(ni, NULL);
+	if (!ctx)
+		return -1;
+	while (!ntfs_attr_lookup(AT_FILE_NAME, AT_UNNAMED, 0,
+				CASE_SENSITIVE, 0, NULL, 0, ctx))
+		names++;
+	eo = errno;
+	ntfs_attr_put_search_ctx(ctx);
+	if (eo != ENOENT) {
+		errno = eo;
+		return -1;
+	}
+	if (names > le16_to_cpu(ni->mrec->link_count)) {
+		ni->mrec->link_count = cpu_to_le16(names);
+		ntfs_inode_mark_dirty(ni);
+	}
+	return 0;
+}
+
 /**
  * ntfs_delete - delete file or directory from ntfs volume
  * @ni:		ntfs inode for object to delte
@@ -1938,6 +1964,8 @@ int ntfs_delete(ntfs_volume *vol, const char *pathname,
 		ni = ni->base_ni;
 	if (dir_ni->nr_extents == -1)
 		dir_ni = dir_ni->base_ni;
+	if (ntfs_fix_link_count(ni))
+		goto err_out;
 	/*
 	 * Search for FILE_NAME attribute with such name. If it's in POSIX or
 	 * WIN32_AND_DOS namespace, then simply remove it from index and inode.
